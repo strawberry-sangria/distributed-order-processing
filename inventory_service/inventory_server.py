@@ -5,6 +5,7 @@ Manages the shared inventory database.
 Provided endpoints: GET /inventory/available, GET /inventory/summary, GET /access-log
 You implement:      POST /process-order (with idempotency)
 """
+import time
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
@@ -19,6 +20,15 @@ class OrderRequest(BaseModel):
     worker_id: int
     item_id: int
     idempotency_key: str
+
+
+class ProcessOrderResponse(BaseModel):
+    success: bool
+    order_id: int
+    item_id: int
+    worker_id: int
+    duplicate: bool
+    reason: str
 
 
 # ============================================================
@@ -92,7 +102,7 @@ def get_access_log():
 
 
 # ============================================================
-#  TODO: Implement POST /process-order
+#  Implement POST /process-order
 # ============================================================
 #
 # This endpoint must:
@@ -107,12 +117,58 @@ def get_access_log():
 #   3. Validate — Check the item exists and is available
 #   4. Process — Update inventory and insert into order_history
 #   5. Log exit — Write to access_log with action 'exit'
-
-               
-#
-# See the assignment specification for exact response formats.
-
 @app.post("/process-order")
 def process_order(order: OrderRequest):
-    # TODO: Implement idempotent order processing
-    raise HTTPException(status_code=501, detail="Not implemented")
+    # Implement idempotent order processing
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "INSERT INTO access_log (worker_id, action) VALUES (%s, 'enter')",
+        (order.worker_id,)
+    )
+
+    cursor.execute(
+        "SELECT * FROM order_history WHERE idempotency_key = %s",
+        (order.idempotency_key,)
+    )
+    orderHistoryRows = cursor.fetchall()
+
+    # Check idempotency
+    if len(orderHistoryRows) > 0:
+        return ProcessOrderResponse(success=True, order_id=orderHistoryRows[0][0], item_id=orderHistoryRows[0][1], worker_id=orderHistoryRows[0][2],
+                                    duplicate=True)
+
+    # Check if item exists
+    cursor.execute(
+        "SELECT * FROM inventory WHERE status = 'available' and item_id = %s",
+        (order.item_id,)
+    )
+    inventoryRows = cursor.fetchall()
+
+    if len(inventoryRows) == 0:
+        return ProcessOrderResponse(success=False, reason="item_unavailable", item_id=order.item_id)
+
+    # Process order
+    cursor.execute(
+        "UPDATE inventory SET quantity = 0, status = 'sold_out' WHERE item_id = %s",
+        (order.item_id,)
+    )
+    cursor.execute(
+        "INSERT INTO order_history (item_id, worker_id, idempotency_key) VALUES (%s, %s, %s)",
+        (order.item_id, order.worker_id, order.idempotency_key)
+    )
+
+    cursor.execute(
+        "INSERT INTO access_log (worker_id, action) VALUES (%s, 'exit')",
+        (order.worker_id,)
+    )
+
+    cursor.execute(
+        "SELECT * FROM order_history WHERE idempotency_key = %s",
+        (order.idempotency_key,)
+    )
+    orderHistoryRows = cursor.fetchall()
+
+    conn.close()
+    return ProcessOrderResponse(success=True, order_id=orderHistoryRows[0][0], item_id=orderHistoryRows[0][1], worker_id=orderHistoryRows[0][2],
+                                duplicate=False)
